@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
 using Godot;
 using Resources.WolfAPI;
 using Skerga.GodotNodeUtilGenerator;
@@ -55,11 +57,20 @@ public partial class App : MarginContainer, IRestorable<App>
 		//check if the App.Title is the same as the lobbies Name
 		if (lobby.Name == Title)
 			return true;
-		//check if this app uses the same folder as the lobby 
-		if (Runner?.Name is null || lobby.RunnerStateFolder == $"profile-data/{WolfApi.ActiveProfile.Id}/{Runner.Name}")
-			return true;
+		//check if this app uses the same folder as the lobby (an app without a runner name has no folder)
+		if (Runner?.Name is null)
+			return false;
+		return lobby.RunnerStateFolder == $"profile-data/{WolfApi.ActiveProfile.Id}/{Runner.Name}";
+	}
 
-		return false;
+	// Asks Wolf rather than trusting _runningLobby, which only knows lobbies this Wolf UI has seen:
+	// the app may have been started from another device, or before this Wolf UI was opened.
+	private async Task<Resources.WolfAPI.Lobby?> FindRunningLobby()
+	{
+		var lobbies = await WolfApi.GetLobbies();
+		return lobbies.FirstOrDefault(lobby => !lobby.MultiUser &&
+		                                       lobby.StartedByProfileId == WolfApi.ActiveProfile.Id &&
+		                                       IsAlreadyRunning(lobby));
 	}
 
 	// Called when the node enters the scene tree for the first time.
@@ -329,8 +340,6 @@ public partial class App : MarginContainer, IRestorable<App>
 
 	private async void OnStartPressed()
 	{
-		//TODO: check if user already has a open singleplayer lobby for the chosen ap or folder and if yes re-join.
-
 		if (Runner?.Name is null) return;
 
 		MenuButtonStart.Disabled = true;
@@ -342,7 +351,15 @@ public partial class App : MarginContainer, IRestorable<App>
 			return;
 		}
 
-		var lobby = _runningLobby;
+		// Re-join a lobby already running this app for the profile instead of starting a second container
+		// on the same folder. Wolf also refuses that (409, with the running lobby's id, which CreateLobby
+		// then returns), but checking first keeps the app's state right.
+		var lobby = _runningLobby ?? await FindRunningLobby();
+		if (lobby is not null && _runningLobby is null)
+		{
+			_runningLobby = lobby;
+			EmitSignalAppRunning();
+		}
 
 		var lobbyId = lobby?.Id;
 		if (lobby == null)
